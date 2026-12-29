@@ -186,47 +186,100 @@ else:
             }
         }
     elif database_url:
-        parsed_url = urllib.parse.urlparse(database_url)
-        db_engine = "django.db.backends.mysql"
-        db_name = parsed_url.path.lstrip('/') or "defaultdb"
-        db_user = parsed_url.username or "avnadmin"
-        db_password = parsed_url.password or ""
+        parsed_url = urllib.parse.urlparse(database_url.strip())
+        scheme = (parsed_url.scheme or "").lower()
+        query_params = urllib.parse.parse_qs(parsed_url.query)
+
+        db_user = urllib.parse.unquote(parsed_url.username or "")
+        db_password = urllib.parse.unquote(parsed_url.password or "")
         db_host = parsed_url.hostname or "127.0.0.1"
-        db_port = parsed_url.port or 3306
+        db_name = parsed_url.path.lstrip('/')
 
-        db_options = {'charset': 'utf8mb4'}
-        ca_path = BASE_DIR / 'ca.pem'
-        ca_cert_data = os.environ.get("AIVEN_CA_CERT") or os.environ.get("DB_SSL_CA")
-        if ca_cert_data and not ca_path.exists():
-            try:
-                ca_path.write_text(ca_cert_data, encoding='utf-8')
-            except Exception:
-                pass
-        if ca_path.exists():
-            db_options['ssl'] = {'ca': str(ca_path.resolve())}
+        is_local_host = db_host in ("127.0.0.1", "localhost", "::1")
+        is_postgres = scheme in ("postgres", "postgresql", "psql")
 
-        DATABASES = {
-            'default': {
-                "ENGINE": db_engine,
-                "NAME": db_name,
-                "USER": db_user,
-                "PASSWORD": db_password,
-                "HOST": db_host,
-                "PORT": db_port,
-                'OPTIONS': db_options,
+        if is_postgres:
+            db_engine = "django.db.backends.postgresql"
+            db_name = db_name or "postgres"
+            db_user = db_user or "postgres"
+            db_port = parsed_url.port or 5432
+
+            db_options = {}
+            sslmode = (query_params.get('sslmode', [None])[0] or os.environ.get('DB_SSLMODE', '')).strip()
+            if sslmode:
+                db_options['sslmode'] = sslmode
+            elif not is_local_host:
+                db_options['sslmode'] = 'require'
+
+            # Transaction poolers (e.g., Supabase port 6543) do not support prepared statements
+            # or server-side cursors across transactions.
+            is_tx_pooler = (
+                db_port == 6543
+                or os.environ.get('DB_DISABLE_PREPARED_STATEMENTS', '').strip().lower() in ('true', '1', 'yes')
+            )
+            if is_tx_pooler:
+                db_options['prepare_threshold'] = None
+
+            db_conn_max_age = int(os.environ.get('DB_CONN_MAX_AGE', '0'))
+            DATABASES = {
+                'default': {
+                    "ENGINE": db_engine,
+                    "NAME": db_name,
+                    "USER": db_user,
+                    "PASSWORD": db_password,
+                    "HOST": db_host,
+                    "PORT": db_port,
+                    "CONN_MAX_AGE": db_conn_max_age,
+                    "CONN_HEALTH_CHECKS": True,
+                    "DISABLE_SERVER_SIDE_CURSORS": is_tx_pooler,
+                    'OPTIONS': db_options,
+                }
             }
-        }
+        else:
+            db_engine = "django.db.backends.mysql"
+            db_name = db_name or "defaultdb"
+            db_user = db_user or "avnadmin"
+            db_port = parsed_url.port or 3306
+
+            db_options = {'charset': 'utf8mb4'}
+            ca_path = BASE_DIR / 'ca.pem'
+            ca_cert_data = os.environ.get("AIVEN_CA_CERT") or os.environ.get("DB_SSL_CA")
+            if ca_cert_data and not ca_path.exists():
+                try:
+                    ca_path.write_text(ca_cert_data, encoding='utf-8')
+                except Exception:
+                    pass
+            if ca_path.exists():
+                db_options['ssl'] = {'ca': str(ca_path.resolve())}
+
+            DATABASES = {
+                'default': {
+                    "ENGINE": db_engine,
+                    "NAME": db_name,
+                    "USER": db_user,
+                    "PASSWORD": db_password,
+                    "HOST": db_host,
+                    "PORT": db_port,
+                    'OPTIONS': db_options,
+                }
+            }
     else:
         db_engine = os.environ.get("DB_ENGINE", "django.db.backends.mysql")
-        db_name = os.environ.get("AIVEN_DB_NAME", os.environ.get("DB_NAME", "defaultdb"))
-        db_user = os.environ.get("AIVEN_DB_USER", os.environ.get("DB_USER", "avnadmin"))
-        db_password = os.environ.get("AIVEN_PASSWORD", os.environ.get("DB_PASSWORD", ""))
-        db_host = os.environ.get("AIVEN_DB_HOST", os.environ.get("DB_HOST", ""))
-        db_port_raw = os.environ.get("AIVEN_DB_PORT", os.environ.get("DB_PORT", "22125"))
+        is_postgres_engine = db_engine in ("django.db.backends.postgresql", "django.db.backends.postgresql_psycopg2")
+        default_name = "postgres" if is_postgres_engine else "defaultdb"
+        default_user = "postgres" if is_postgres_engine else "avnadmin"
+        default_port = "5432" if is_postgres_engine else "22125"
+
+        # Prefer standard DB_* env vars; fall back to legacy AIVEN_* vars if DB_* are unset
+        db_name = os.environ.get("DB_NAME") or os.environ.get("AIVEN_DB_NAME") or default_name
+        db_user = os.environ.get("DB_USER") or os.environ.get("AIVEN_DB_USER") or default_user
+        db_password = os.environ.get("DB_PASSWORD") or os.environ.get("AIVEN_PASSWORD") or ""
+        db_host = os.environ.get("DB_HOST") or os.environ.get("AIVEN_DB_HOST") or ""
+        db_port_raw = os.environ.get("DB_PORT") or os.environ.get("AIVEN_DB_PORT") or default_port
         try:
             db_port = int(db_port_raw)
         except (ValueError, TypeError):
-            db_port = 3306
+            db_port = 5432 if is_postgres_engine else 3306
 
         if db_engine == "django.db.backends.sqlite3":
             DATABASES = {
@@ -241,7 +294,7 @@ else:
                 if not DEBUG:
                     raise ImproperlyConfigured(
                         "CRITICAL DATABASE CONFIGURATION ERROR: Remote database host is missing in production. "
-                        "Configure DATABASE_URL or AIVEN_DB_HOST/DB_HOST environment variable."
+                        "Configure DATABASE_URL or DB_HOST environment variable."
                     )
                 else:
                     print("[NOTICE] Remote DB_HOST is not set; using local SQLite database for development.")
@@ -254,8 +307,37 @@ else:
             elif not db_password and not DEBUG and db_host not in ("127.0.0.1", "localhost"):
                 raise ImproperlyConfigured(
                     f"CRITICAL DATABASE CONFIGURATION ERROR: Database password is missing for host '{db_host}' in production. "
-                    "Configure AIVEN_PASSWORD or DB_PASSWORD environment variable."
+                    "Configure DATABASE_URL or DB_PASSWORD environment variable."
                 )
+            elif is_postgres_engine:
+                db_options = {}
+                sslmode = os.environ.get('DB_SSLMODE', '').strip()
+                if sslmode:
+                    db_options['sslmode'] = sslmode
+                elif db_host not in ("127.0.0.1", "localhost", "::1"):
+                    db_options['sslmode'] = 'require'
+
+                is_tx_pooler = (
+                    db_port == 6543
+                    or os.environ.get('DB_DISABLE_PREPARED_STATEMENTS', '').strip().lower() in ('true', '1', 'yes')
+                )
+                if is_tx_pooler:
+                    db_options['prepare_threshold'] = None
+
+                DATABASES = {
+                    'default': {
+                        "ENGINE": "django.db.backends.postgresql",
+                        "NAME": db_name,
+                        "USER": db_user,
+                        "PASSWORD": db_password,
+                        "HOST": db_host,
+                        "PORT": db_port,
+                        "CONN_MAX_AGE": int(os.environ.get('DB_CONN_MAX_AGE', '0')),
+                        "CONN_HEALTH_CHECKS": True,
+                        "DISABLE_SERVER_SIDE_CURSORS": is_tx_pooler,
+                        'OPTIONS': db_options,
+                    }
+                }
             else:
                 db_options = {'charset': 'utf8mb4'}
                 ca_path = BASE_DIR / 'ca.pem'
