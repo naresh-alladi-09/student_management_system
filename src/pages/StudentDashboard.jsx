@@ -131,12 +131,12 @@ const StudentDashboard = () => {
         setStudentPicFile(null);
         fetchStudentHallTickets();
       } else {
-        setPicStatusMsg({ type: "error", text: res.data?.error || "Failed to update profile picture." });
+        setPicStatusMsg({ type: "error", text: res.data?.detail || res.data?.error || "Failed to update profile picture." });
       }
     } catch (err) {
       setPicStatusMsg({
         type: "error",
-        text: err.response?.data?.error || "Error uploading picture. Please try again.",
+        text: err.response?.data?.detail || err.response?.data?.error || "Error uploading picture. Please try again.",
       });
     } finally {
       setIsSavingPic(false);

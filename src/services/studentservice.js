@@ -331,7 +331,16 @@ export const getMeApi = () => {
 };
 
 export const updateProfilePicture = (profilePicData) => {
-  return apiClient.post("/api/auth/profile/picture/", profilePicData);
+  if (typeof FormData !== "undefined" && profilePicData instanceof FormData) {
+    return apiClient.post("/api/auth/profile/picture/", profilePicData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  }
+  const payload =
+    profilePicData && typeof profilePicData === "object"
+      ? profilePicData
+      : { profile_pic: profilePicData || "" };
+  return apiClient.post("/api/auth/profile/picture/", payload);
 };
 
 // ==========================================

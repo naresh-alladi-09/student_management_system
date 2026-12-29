@@ -95,12 +95,12 @@ const ProfileModal = ({ isOpen, onClose }) => {
         });
         setSelectedFile(null);
       } else {
-        setStatusMsg({ type: "error", text: res.data?.error || "Failed to update profile picture." });
+        setStatusMsg({ type: "error", text: res.data?.detail || res.data?.error || "Failed to update profile picture." });
       }
     } catch (err) {
       setStatusMsg({
         type: "error",
-        text: err.response?.data?.error || "Error connecting to server. Please try again.",
+        text: err.response?.data?.detail || err.response?.data?.error || "Error connecting to server. Please try again.",
       });
     } finally {
       setLoading(false);

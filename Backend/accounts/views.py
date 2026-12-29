@@ -1897,22 +1897,40 @@ def me_view(request):
 @permission_classes([IsAuthenticated])
 def update_profile_picture(request):
     """
-    Allow any authenticated user (Student, Faculty/Teacher, Admin) to set or update their profile picture.
-    Accepts: { "profile_pic": "data:image/... or URL" } or uploaded file.
+    Allow any authenticated user (Student, Faculty/Teacher, Admin) to set, update, or remove their profile picture.
+    Accepts: { "profile_pic": "data:image/... or URL or ''" }, raw string, or uploaded file.
     """
     user = request.user
     profile, _ = UserProfile.objects.get_or_create(user=user)
 
-    profile_pic = request.data.get('profile_pic', '')
-    if not profile_pic and 'file' in request.FILES:
+    profile_pic = ''
+    is_remove_request = False
+
+    if isinstance(request.data, dict):
+        if 'profile_pic' in request.data:
+            raw_val = request.data.get('profile_pic')
+            profile_pic = '' if raw_val is None else str(raw_val).strip()
+            if profile_pic == '':
+                is_remove_request = True
+        elif request.data.get('remove'):
+            is_remove_request = True
+    elif isinstance(request.data, str):
+        profile_pic = request.data.strip()
+        if profile_pic == '':
+            is_remove_request = True
+
+    if not profile_pic and not is_remove_request and 'file' in request.FILES:
         import base64
         uploaded_file = request.FILES['file']
         content_type = uploaded_file.content_type or 'image/jpeg'
         encoded_data = base64.b64encode(uploaded_file.read()).decode('utf-8')
         profile_pic = f"data:{content_type};base64,{encoded_data}"
 
-    if not profile_pic:
-        return Response({"detail": "Profile picture image data is required."}, status=status.HTTP_400_BAD_REQUEST)
+    if not profile_pic and not is_remove_request:
+        return Response({"success": False, "detail": "Profile picture image data is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+    if profile_pic and len(profile_pic) > 2 * 1024 * 1024:
+        return Response({"success": False, "detail": "Profile picture is too large. Please upload a smaller image."}, status=status.HTTP_400_BAD_REQUEST)
 
     profile.profile_pic = profile_pic
     profile.save(update_fields=['profile_pic'])
@@ -1926,13 +1944,14 @@ def update_profile_picture(request):
         action='UPDATE_PROFILE_PICTURE',
         entity='User',
         entity_id=str(user.id),
-        description=f"User '{user.username}' ({profile.role}) updated their profile photograph.",
+        description=f"User '{user.username}' ({profile.role}) {'removed' if is_remove_request else 'updated'} their profile photograph.",
         user=user,
         request=request
     )
 
     return Response({
-        "detail": "Profile picture updated successfully.",
+        "success": True,
+        "detail": "Profile picture removed successfully." if is_remove_request else "Profile picture updated successfully.",
         "profile_pic": profile.profile_pic,
         "name": user.get_full_name() or user.username,
         "role": profile.role
